@@ -14,9 +14,10 @@ from tkinter import filedialog, messagebox
 from typing import List, Optional
 
 # Ensure repo root is importable when running directly from source.
-ROOT_DIR = Path(__file__).resolve().parent.parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
+if not getattr(sys, "frozen", False):
+    ROOT_DIR = Path(__file__).resolve().parent.parent
+    if str(ROOT_DIR) not in sys.path:
+        sys.path.insert(0, str(ROOT_DIR))
 
 import customtkinter as ctk
 
@@ -460,7 +461,38 @@ class SherlockDesktopApp(ctk.CTk):
             messagebox.showerror(APP_TITLE, f"Failed to export file:\n{exc}")
 
 
+def _run_smoke_test(report_path: Optional[str] = None) -> int:
+    """Verify bundled core engine, site database, and UI initialization."""
+    try:
+        engine = SherlockEngine()
+        sites = engine.get_sites(include_nsfw=False)
+        if len(sites) < 100:
+            raise RuntimeError(f"Expected >100 sites in database, got {len(sites)}")
+
+        app = SherlockDesktopApp()
+        app.withdraw()
+        app.update_idletasks()
+        app.destroy()
+
+        message = f"OK: {len(sites)} sites loaded, UI initialized"
+        if report_path:
+            Path(report_path).write_text(message, encoding="utf-8")
+        else:
+            print(message)
+        return 0
+    except Exception as exc:
+        message = f"FAIL: {type(exc).__name__}: {exc}"
+        if report_path:
+            Path(report_path).write_text(message, encoding="utf-8")
+        else:
+            print(message, file=sys.stderr)
+        return 1
+
+
 def main() -> None:
+    if len(sys.argv) >= 2 and sys.argv[1] == "--smoke-test":
+        report_path = sys.argv[2] if len(sys.argv) >= 3 else None
+        sys.exit(_run_smoke_test(report_path))
     app = SherlockDesktopApp()
     app.mainloop()
 

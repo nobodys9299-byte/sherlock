@@ -44,7 +44,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-tk libglib2.0-0
+          sudo apt-get install -y python3-tk libglib2.0-0 xvfb
 
       - name: Install Python dependencies
         shell: bash
@@ -56,13 +56,52 @@ jobs:
         if: matrix.platform != 'macOS'
         shell: bash
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed --name Sherlock --add-data "core/data.json${{ matrix.sep }}core" --collect-all customtkinter desktop/app.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name Sherlock \
+            --paths . \
+            --hidden-import=core \
+            --hidden-import=core.sherlock_engine \
+            --hidden-import=desktop.app \
+            --add-data "core/data.json${{ matrix.sep }}core" \
+            --collect-all customtkinter \
+            --collect-data certifi \
+            run_desktop.py
+
+      - name: Smoke-test Windows executable
+        if: matrix.platform == 'Windows'
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "smoke.txt"
+          $p = Start-Process -FilePath "dist\Sherlock.exe" -ArgumentList "--smoke-test", $report -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($p.ExitCode -ne 0) { throw "Smoke test failed with exit code $($p.ExitCode)" }
+          if (-not (Test-Path $report) -or (Get-Content $report -Raw) -notmatch "^OK:") {
+            throw "Smoke test did not produce OK report"
+          }
+
+      - name: Smoke-test Linux executable
+        if: matrix.platform == 'Linux'
+        shell: bash
+        run: |
+          xvfb-run -a ./dist/Sherlock --smoke-test /tmp/smoke.txt
+          cat /tmp/smoke.txt
+          grep -q "^OK:" /tmp/smoke.txt
 
       - name: Build macOS app bundle
         if: matrix.platform == 'macOS'
         shell: bash
         run: |
-          pyinstaller --noconfirm --clean --windowed --name Sherlock --add-data "core/data.json${{ matrix.sep }}core" --collect-all customtkinter desktop/app.py
+          pyinstaller --noconfirm --clean --windowed --name Sherlock \
+            --paths . \
+            --hidden-import=core \
+            --hidden-import=core.sherlock_engine \
+            --hidden-import=desktop.app \
+            --add-data "core/data.json${{ matrix.sep }}core" \
+            --collect-all customtkinter \
+            --collect-data certifi \
+            run_desktop.py
+          ./dist/Sherlock.app/Contents/MacOS/Sherlock --smoke-test /tmp/smoke.txt
+          cat /tmp/smoke.txt
+          grep -q "^OK:" /tmp/smoke.txt
           cd dist
           zip -r Sherlock-macOS.zip Sherlock.app
 
@@ -107,24 +146,26 @@ jobs:
           path: |
             mobile/.buildozer
             ~/.buildozer
-          key: ${{ runner.os }}-buildozer-v2-${{ hashFiles('mobile/buildozer.spec') }}
+          key: ${{ runner.os }}-buildozer-v3-${{ hashFiles('mobile/buildozer.spec') }}
           restore-keys: |
-            ${{ runner.os }}-buildozer-v2-
+            ${{ runner.os }}-buildozer-v3-
 
       - name: Install Buildozer system dependencies
         shell: bash
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            git zip unzip python3-pip python3-venv autoconf automake libtool m4 \
-            pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev \
-            libtinfo5 cmake libffi-dev libssl-dev patch
+            build-essential git zip unzip python3-pip python3-venv \
+            autoconf automake libtool m4 pkg-config patch \
+            zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 \
+            libsqlite3-dev libbz2-dev liblzma-dev libreadline-dev \
+            libgdbm-dev uuid-dev cmake libffi-dev libssl-dev patchelf
 
-      - name: Install Cython and Buildozer
+      - name: Install compatible Cython, setuptools, and Buildozer
         shell: bash
         run: |
-          python -m pip install --upgrade pip setuptools wheel
-          pip install Cython==0.29.36 buildozer virtualenv
+          python -m pip install --upgrade pip
+          pip install "setuptools<70" wheel "packaging<24" Cython==0.29.36 buildozer==1.5.0 virtualenv
 
       - name: Build Android debug APK
         working-directory: mobile
@@ -132,9 +173,29 @@ jobs:
         env:
           BUILDOZER_WARN_ON_ROOT: "0"
         run: |
-          yes | buildozer -v android debug || true
-          ls -la bin
+          (yes || true) | buildozer -v android debug > buildozer.log 2>&1 || true
+          tail -n 120 buildozer.log
+          ls -la bin || true
           test -n "$(ls bin/*.apk 2>/dev/null)"
+
+      - name: Upload Buildozer failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: buildozer-debug-log
+          path: mobile/buildozer.log
+          if-no-files-found: ignore
+
+      - name: Show tail of Buildozer log on failure
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f mobile/buildozer.log ]; then
+            echo "### Buildozer failure tail" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 100 mobile/buildozer.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Rename APK for clarity
         shell: bash
@@ -158,16 +219,45 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download all built artifacts
+      - name: Prepare release assets folder
+        shell: bash
+        run: mkdir -p release-assets
+
+      - name: Download Windows artifact
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
+          name: Sherlock-Windows
           path: release-assets
-          merge-multiple: true
 
-      - name: Verify release files
+      - name: Download Linux artifact
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: Sherlock-Linux
+          path: release-assets
+
+      - name: Download macOS artifact
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: Sherlock-macOS
+          path: release-assets
+
+      - name: Download Android APK artifact
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: Sherlock-Android-APK
+          path: release-assets
+
+      - name: Verify downloaded release files
         shell: bash
         run: |
           ls -lh release-assets
+          count=$(find release-assets -type f | wc -l)
+          echo "Found $count release asset(s)."
+          test "$count" -gt 0
 
       - name: Determine release tag
         id: tag
@@ -175,10 +265,8 @@ jobs:
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
           else
             echo "name=latest" >> "$GITHUB_OUTPUT"
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Create or update GitHub Release
