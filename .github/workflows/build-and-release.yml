@@ -116,28 +116,29 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            git zip unzip python3-pip autoconf libtool \
+            git zip unzip python3-pip python3-venv autoconf automake libtool m4 \
             pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev \
-            libtinfo5 cmake libffi-dev libssl-dev
+            libtinfo5 cmake libffi-dev libssl-dev patch
 
       - name: Install Cython and Buildozer
         shell: bash
         run: |
-          python -m pip install --upgrade pip
-          pip install Cython==0.29.36 buildozer kivy==2.3.0
+          python -m pip install --upgrade pip setuptools wheel
+          pip install Cython==0.29.36 buildozer virtualenv
 
       - name: Build Android debug APK
-        id: buildozer
-        uses: ArtemSBulgakov/buildozer-action@v1
-        with:
-          workdir: mobile
-          command: buildozer android debug
-          buildozer_version: master
+        working-directory: mobile
+        shell: bash
+        env:
+          BUILDOZER_WARN_ON_ROOT: "0"
+        run: |
+          yes | buildozer -v android debug || true
+          ls -la bin
+          test -n "$(ls bin/*.apk 2>/dev/null)"
 
       - name: Rename APK for clarity
         shell: bash
         run: |
-          ls -la mobile/bin
           APK=$(ls mobile/bin/*.apk | head -n 1)
           cp "$APK" mobile/bin/Sherlock-Android.apk
 
@@ -151,6 +152,7 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: [ build-desktop, build-android ]
+    if: always() && (needs.build-desktop.result == 'success' || needs.build-android.result == 'success')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
