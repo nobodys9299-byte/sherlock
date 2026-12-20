@@ -33,12 +33,12 @@ It runs **directly on your device** — no server required.
 
 ## Download Installers (No PC Required)
 
-1. Open this repository on GitHub and click the **Actions** tab.
-2. Open the latest completed workflow run:
-   - **Build Desktop Apps** → download `Sherlock-Windows`, `Sherlock-Linux`, or `Sherlock-macOS`
-   - **Build Android APK** → download `Sherlock-Android-APK`
-3. Unzip the downloaded artifact and install/run it on your device.
-   - On Android, enable *Install unknown apps* for your file manager/browser to install the `.apk`.
+1. Open the **[Releases](https://github.com/nobodys9299-byte/sherlock/releases)** page of this repository.
+2. Download the file for your device from the **latest** release:
+   - **Windows**: `Sherlock.exe`
+   - **Linux**: `Sherlock` (run `chmod +x Sherlock` first)
+   - **macOS**: `Sherlock-macOS.zip` (unzip to get `Sherlock.app`)
+   - **Android**: `Sherlock-Android.apk` (enable *Install unknown apps* if prompted)
 
 ---
 

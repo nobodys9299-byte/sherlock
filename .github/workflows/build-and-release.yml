@@ -1,0 +1,198 @@
+name: Build All Apps & Publish Release
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ "v*" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    name: Desktop (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Windows
+            os: windows-latest
+            artifact_name: Sherlock-Windows
+            sep: ";"
+          - platform: Linux
+            os: ubuntu-latest
+            artifact_name: Sherlock-Linux
+            sep: ":"
+          - platform: macOS
+            os: macos-latest
+            artifact_name: Sherlock-macOS
+            sep: ":"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Linux GUI dependencies
+        if: matrix.platform == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk libglib2.0-0
+
+      - name: Install Python dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r desktop/requirements.txt pyinstaller
+
+      - name: Build Windows / Linux standalone executable
+        if: matrix.platform != 'macOS'
+        shell: bash
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed --name Sherlock --add-data "core/data.json${{ matrix.sep }}core" --collect-all customtkinter desktop/app.py
+
+      - name: Build macOS app bundle
+        if: matrix.platform == 'macOS'
+        shell: bash
+        run: |
+          pyinstaller --noconfirm --clean --windowed --name Sherlock --add-data "core/data.json${{ matrix.sep }}core" --collect-all customtkinter desktop/app.py
+          cd dist
+          zip -r Sherlock-macOS.zip Sherlock.app
+
+      - name: Upload Desktop Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: |
+            dist/Sherlock.exe
+            dist/Sherlock
+            dist/Sherlock-macOS.zip
+          if-no-files-found: error
+
+  build-android:
+    name: Android (APK)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Copy shared core engine into mobile package
+        shell: bash
+        run: |
+          rm -rf mobile/core
+          cp -r core mobile/core
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Set up OpenJDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Cache Buildozer directory
+        uses: actions/cache@v4
+        with:
+          path: |
+            mobile/.buildozer
+            ~/.buildozer
+          key: ${{ runner.os }}-buildozer-v2-${{ hashFiles('mobile/buildozer.spec') }}
+          restore-keys: |
+            ${{ runner.os }}-buildozer-v2-
+
+      - name: Install Buildozer system dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git zip unzip python3-pip autoconf libtool \
+            pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev \
+            libtinfo5 cmake libffi-dev libssl-dev
+
+      - name: Install Cython and Buildozer
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install Cython==0.29.36 buildozer kivy==2.3.0
+
+      - name: Build Android debug APK
+        id: buildozer
+        uses: ArtemSBulgakov/buildozer-action@v1
+        with:
+          workdir: mobile
+          command: buildozer android debug
+          buildozer_version: master
+
+      - name: Rename APK for clarity
+        shell: bash
+        run: |
+          ls -la mobile/bin
+          APK=$(ls mobile/bin/*.apk | head -n 1)
+          cp "$APK" mobile/bin/Sherlock-Android.apk
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sherlock-Android-APK
+          path: mobile/bin/Sherlock-Android.apk
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [ build-desktop, build-android ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify release files
+        shell: bash
+        run: |
+          ls -lh release-assets
+
+      - name: Determine release tag
+        id: tag
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=latest" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: Sherlock Apps (${{ steps.tag.outputs.name }})
+          body: |
+            ## Direct Downloads (No PC or Server Required)
+
+            - **Windows**: `Sherlock.exe`
+            - **Linux**: `Sherlock` (make executable with `chmod +x Sherlock`)
+            - **macOS**: `Sherlock-macOS.zip` (unzip to get `Sherlock.app`)
+            - **Android**: `Sherlock-Android.apk` (allow *Install unknown apps* if prompted)
+
+            Built automatically from commit `${{ github.sha }}`.
+          files: release-assets/*
+          make_latest: "true"
+          prerelease: false
